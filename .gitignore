@@ -1,0 +1,20 @@
+# Downloaded by scripts/setup.ps1
+/.venv/
+/runtime/
+/ai_service/models/
+
+# Runtime data: detection log database and result images
+/web/storage/
+
+# Initial account passwords, generated on first run
+/ACCOUNTS.txt
+
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local design backups
+/_backup_v*/
+
+# Editor and assistant settings
+/.claude/

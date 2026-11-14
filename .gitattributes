@@ -1,0 +1,8 @@
+* text=auto
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.bat text eol=crlf
+*.jpg binary
+*.png binary
+*.pt binary
+*.safetensors binary

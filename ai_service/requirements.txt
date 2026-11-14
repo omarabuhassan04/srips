@@ -1,0 +1,14 @@
+# Railway Guard AI service
+ultralytics>=8.3
+torch>=2.2
+torchvision>=0.17
+transformers>=4.40
+safetensors>=0.4
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9
+opencv-python>=4.9
+pillow>=10.0
+numpy>=1.26
+scipy>=1.11
+pytest>=8.0
