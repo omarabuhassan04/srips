@@ -51,9 +51,16 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 
 السكربت ينزّل PHP 8.4 المحمول (مع التحقق من بصمة SHA-256)، وينشئ بيئة Python في `.venv`، وينزّل النموذجين. يمكن تشغيله أكثر من مرة بأمان.
 
+## رابط عام مؤقت
+
+بعد `start.bat` شغّل `share.bat`. ينزّل أداة `cloudflared` الرسمية من Cloudflare في أول مرة، ثم يطبع رابط https ينتهي بـ `trycloudflare.com` يفتح الموقع من أي جهاز.
+
+- الرابط يعمل ما دام جهازك شغّالاً ونافذة `share.bat` مفتوحة، ويتغيّر في كل تشغيل.
+- الموقع يبقى محمياً بتسجيل الدخول، والملفات الداخلية مثل `ACCOUNTS.txt` لا تُخدَّم.
+
 ## النشر على Hugging Face
 
-النسخة المنشورة تعمل في Docker Space. ملفاه في `deploy/huggingface/`، وهما وحدهما ما يُرفع إلى الـ Space؛ الكود يبقى في هذا المستودع الخاص ويُسحب عند البناء.
+يحتاج اشتراك PRO، لأن Hugging Face جعل Docker Spaces مدفوعة. النسخة المنشورة تعمل في Docker Space. ملفاه في `deploy/huggingface/`، وهما وحدهما ما يُرفع إلى الـ Space؛ الكود يبقى في هذا المستودع الخاص ويُسحب عند البناء.
 
 أسرار الـ Space (Settings → Variables and secrets):
 
