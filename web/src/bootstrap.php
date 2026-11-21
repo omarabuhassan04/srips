@@ -10,8 +10,6 @@ const STORAGE_DIR = APP_ROOT . '/storage';
 const RESULTS_DIR = STORAGE_DIR . '/results';
 const DB_PATH = STORAGE_DIR . '/railway_guard.sqlite';
 
-const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
-const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp', 'image/bmp', 'image/x-ms-bmp'];
 const LEVELS = ['clear', 'safe', 'warning', 'critical', 'unknown'];
 
 /** Operator settings: default, minimum, maximum. Booleans use null bounds. */

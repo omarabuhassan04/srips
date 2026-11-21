@@ -10,11 +10,13 @@
   const USER = JSON.parse(document.body.dataset.user);
   const can = (permission) => USER.permissions.includes(permission);
 
-  const MAX_BYTES = 40 * 1024 * 1024;
-  const MAX_BATCH = 20;
-  const TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/bmp'];
   const LOG_PAGE_SIZE = 10;
-  const VIEWS = ['overview', 'analyze', 'log', 'users', 'settings'].filter((v) => $(`view-${v}`));
+  const VIEWS = ['overview', 'monitor', 'log', 'users', 'settings'].filter((v) => $(`view-${v}`));
+  const VIEW_ALIASES = { analyze: 'monitor' };   // old #analyze links land on the monitor
+  const ROTATE_MS = 5000;                        // the monitor shows each image for 5 seconds
+  const MONITOR_SIZE = 50;                       // newest stored analyses in the rotation (history.php allows up to 50)
+  const FADE_OUT_MS = 160;
+  const FADE_IN_MS = 240;
   const ASPECT = { critical: 'red', warning: 'amber', safe: 'green', clear: 'green', unknown: 'off' };
   // Series colours live in the stylesheet (data-s), so they follow the light and dark themes.
   const CHART_SERIES = [
@@ -25,7 +27,7 @@
   ];
 
   const state = {
-    lang: 'ar', view: 'overview', current: null, imageMode: 'annotated', queue: [], running: false,
+    lang: 'ar', view: 'overview', current: null, imageMode: 'annotated',
     page: 1, filter: '', log: null, stats: null, recent: null, limits: null, users: null,
   };
   try { if (localStorage.getItem('rg.lang') === 'en') state.lang = 'en'; } catch { /* keep default */ }
@@ -135,17 +137,19 @@
   }
 
   function renderAll() {
-    renderTitle(); renderKpis(); renderChart(); renderRecent(); renderQueue(); renderViewer(); renderLog(); renderUsers(); renderXsec(); tick();
+    renderTitle(); renderKpis(); renderChart(); renderRecent(); renderViewer(); renderMonitor(); renderLog(); renderUsers(); renderXsec(); tick();
   }
 
   function renderTitle() {
     $('viewTitle').textContent = t(`view.${state.view}.title`);
     document.title = `SRIPS — ${t(`view.${state.view}.title`)}`;
-    $('goAnalyze').hidden = state.view !== 'overview' && state.view !== 'analyze';
   }
 
   function setView(name) {
-    state.view = VIEWS.includes(name) ? name : 'overview';
+    const previous = state.view;
+    const wanted = VIEW_ALIASES[name] || name;
+    state.view = VIEWS.includes(wanted) ? wanted : 'overview';
+    if (wanted !== name) history.replaceState(null, '', `#${state.view}`);
     document.body.dataset.view = state.view;     // picks the header photograph
     for (const v of VIEWS) $(`view-${v}`).hidden = v !== state.view;
     document.querySelectorAll('.stop').forEach((s) => {
@@ -154,7 +158,9 @@
       if (on) s.setAttribute('aria-current', 'page'); else s.removeAttribute('aria-current');
     });
     renderTitle();
+    if (previous === 'monitor' && state.view !== 'monitor') stopMonitor();   // no rotation timer survives the view
     if (state.view === 'overview') { loadStats(); loadRecent(); renderChart(); }
+    if (state.view === 'monitor') startMonitor();
     if (state.view === 'log') loadLog();
     if (state.view === 'users') loadUsers();
     if (state.view === 'settings') loadSettings();
@@ -325,94 +331,253 @@
     document.querySelectorAll('#chart .hit.is-active').forEach((n) => n.classList.remove('is-active'));
   }
 
-  // ---------- upload queue ----------
+  // ---------- monitor: the stored analyses, one after another ----------
+  //
+  // The images come from the detection log (api/history.php, newest first). Each one stays on screen
+  // for ROTATE_MS, then the next one fades in; after the last one the list is reloaded and the
+  // rotation starts again from the newest. A single interval drives it, and it only exists while the
+  // monitor is the visible view of a visible tab: leaving the view, hiding the tab, pausing or
+  // unloading the page clears it.
 
-  let queueTimer = null;
-  let queueSeq = 0;
+  const monitor = {
+    items: null,          // summaries of the stored analyses, newest first; null until first loaded
+    index: 0,             // the slide on screen
+    status: 'idle',       // idle | loading | ready | empty | error
+    error: null,          // the ApiError behind status 'error'
+    paused: false,
+    timer: null,          // setInterval id, only while rotating
+    progress: null,       // the progress bar's running animation
+    token: 0,             // bumped by every slide change and by leaving the view; stale async work stops
+    busy: false,          // a slide change is still loading or fading
+    focusUid: null,       // set by openAnalysis(): show this record first and hold it there
+    details: new Map(),   // uid -> full analysis with its detections
+  };
 
-  function addFiles(fileList) {
-    let files = Array.from(fileList || []);
-    if (!files.length) return;
-    if (files.length > MAX_BATCH) { toast(t('err.too_many', { n: MAX_BATCH }), 'error'); files = files.slice(0, MAX_BATCH); }
-    for (const file of files) {
-      const item = { id: ++queueSeq, name: file.name, file, state: 'waiting', errorCode: null, uid: null, level: null, started: 0 };
-      if (!TYPES.includes(file.type)) { item.state = 'error'; item.errorCode = 'unsupported_type'; item.file = null; }
-      else if (file.size > MAX_BYTES) { item.state = 'error'; item.errorCode = 'file_too_large'; item.file = null; }
-      state.queue.push(item);
-    }
-    state.queue = state.queue.slice(-MAX_BATCH * 2);
-    renderQueue();
-    pump();
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /** Fades a node to the given opacity. The final value is set first, so nothing is left behind if the animation is cut short. */
+  function fade(node, to, ms) {
+    const from = Number(getComputedStyle(node).opacity);
+    node.style.opacity = String(to);
+    if (!ms || from === to || reducedMotion() || typeof node.animate !== 'function') return Promise.resolve();
+    return node.animate([{ opacity: from }, { opacity: to }], { duration: ms, easing: 'ease-out' }).finished.catch(() => {});
   }
 
-  async function pump() {
-    if (state.running) return;
-    const item = state.queue.find((q) => q.state === 'waiting');
-    if (!item) return;
-    state.running = true;
-    item.state = 'running';
-    item.started = performance.now();
-    renderQueue();
-    queueTimer = setInterval(renderQueue, 500);
+  /** Resolves when the browser has the image, knows it cannot get it, or one rotation period has passed. */
+  function preload(src) {
+    return new Promise((resolve) => {
+      if (!src) { resolve(false); return; }
+      const img = new Image();
+      const timer = setTimeout(() => done(false), ROTATE_MS);
+      function done(ok) { clearTimeout(timer); img.onload = img.onerror = null; resolve(ok); }
+      img.onload = () => done(true);
+      img.onerror = () => done(false);
+      img.src = src;
+    });
+  }
+
+  async function fetchMonitorItems() {
+    const data = await api(`api/history.php?per_page=${MONITOR_SIZE}`);
+    const items = (Array.isArray(data.items) ? data.items : []).filter((a) => a && typeof a.uid === 'string' && a.uid !== '');
+    for (const uid of monitor.details.keys()) {
+      if (!items.some((a) => a.uid === uid)) monitor.details.delete(uid);   // the record left the log
+    }
+    return items;
+  }
+
+  /** The full analysis (with detections) behind a summary. If it cannot be loaded, the summary is shown without them. */
+  async function analysisFor(item) {
+    if (monitor.details.has(item.uid)) return monitor.details.get(item.uid);
     try {
-      const form = new FormData();
-      form.append('image', item.file, item.name);
-      const data = await api('api/analyze.php', { method: 'POST', body: form });
-      item.state = 'done'; item.uid = data.analysis.uid; item.level = data.analysis.level;
-      state.current = data.analysis; state.imageMode = 'annotated';
-      renderViewer();
-      scanStage();
-    } catch (err) {
-      item.state = 'error'; item.errorCode = err.code || 'unknown';
-      toast(`${item.name}: ${errText(err)}`, 'error');
-    } finally {
-      clearInterval(queueTimer);
-      item.file = null;
-      state.running = false;
-      renderQueue();
+      const { analysis } = await api(`api/analysis.php?uid=${encodeURIComponent(item.uid)}`);
+      monitor.details.set(item.uid, analysis);
+      return analysis;
+    } catch {
+      return { ...item, detections: [], detailsMissing: true };
     }
-    state.page = 1;
-    await Promise.all([loadStats(), loadRecent()]);
-    if (state.queue.some((q) => q.state === 'waiting')) pump();
   }
 
-  function renderQueue() {
-    const list = $('queue');
-    const busy = state.queue.some((q) => q.state === 'waiting' || q.state === 'running');
-    list.hidden = !(state.queue.length > 1 || state.queue.some((q) => q.state !== 'done'));
-    list.replaceChildren(...state.queue.map((q) => {
-      let stateNode;
-      if (q.state === 'running') stateNode = el('span', { class: 'q-state', text: t('queue.running', { s: Math.floor((performance.now() - q.started) / 1000) }) });
-      else if (q.state === 'error') stateNode = el('span', { class: 'q-state', text: errText({ code: q.errorCode }) });
-      else if (q.state === 'done') stateNode = badge(q.level);
-      else stateNode = el('span', { class: 'q-state', text: t('queue.waiting') });
-      const li = el('li', { class: 'queue-item', 'data-state': q.state }, q.state === 'running' ? el('span', { class: 'spinner', 'aria-hidden': 'true' }) : null,
-        el('span', { class: 'q-name', text: q.name, title: q.name }), stateNode);
-      if (q.state === 'done') {
-        li.tabIndex = 0; li.setAttribute('role', 'button');
-        const open = () => openAnalysis(q.uid);
-        li.addEventListener('click', open);
-        li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+  async function startMonitor() {
+    const focus = monitor.focusUid;
+    monitor.focusUid = null;
+    monitor.paused = Boolean(focus);             // a record the user picked stays put; a plain visit rotates
+    const token = ++monitor.token;
+    monitor.busy = false;
+    if (focus && (!state.current || state.current.uid !== focus)) { state.current = null; renderViewer(); }
+    monitor.status = 'loading';
+    restartMonitorTimer();                       // no rotation until the fresh list is in
+
+    let items;
+    try {
+      items = await fetchMonitorItems();
+    } catch (err) {
+      if (token !== monitor.token) return;
+      monitor.items = [];
+      state.current = null;
+      renderViewer();
+      setMonitorStatus('error', err);
+      return;
+    }
+    if (token !== monitor.token) return;         // the user left, or came back, while the list was loading
+
+    let index = 0;
+    if (focus) {
+      index = items.findIndex((a) => a.uid === focus);
+      if (index < 0) {                           // older than the rotation window: put it first
+        try {
+          const { analysis } = await api(`api/analysis.php?uid=${encodeURIComponent(focus)}`);
+          monitor.details.set(focus, analysis);
+          items.unshift(analysis);
+        } catch (err) {
+          toast(errText(err), 'error');
+          monitor.paused = false;
+        }
+        if (token !== monitor.token) return;
+        index = 0;
       }
-      return li;
-    }));
-    const dz = $('dropzone');
-    dz.hidden = Boolean(state.current) && !busy;
-    dz.classList.toggle('is-compact', Boolean(state.current) || busy);
-    dz.classList.toggle('is-running', state.running);     // the train runs while an image is analysed
-    dz.querySelector('.dropzone-title').textContent = state.running ? t('ai.busy') : (busy ? t('drop.titleBusy') : t('drop.title'));
+    }
+
+    monitor.items = items;
+    if (!items.length) {
+      state.current = null;
+      renderViewer();
+      setMonitorStatus('empty');
+      return;
+    }
+    monitor.status = 'ready';
+    await showSlide(index, { animate: !focus && Boolean(state.current) });
+    restartMonitorTimer();
+  }
+
+  /** Clears everything that would keep running after the monitor is gone. */
+  function stopMonitor() {
+    monitor.token += 1;                          // any slide change still in flight stops where it is
+    monitor.busy = false;
+    if (monitor.timer !== null) { clearInterval(monitor.timer); monitor.timer = null; }
+    stopProgress();
+    $('stage').style.opacity = '';               // never leave the image half faded
+  }
+
+  function setMonitorStatus(status, error = null) {
+    monitor.status = status;
+    monitor.error = error;
+    restartMonitorTimer();
+  }
+
+  async function showSlide(index, { animate = true } = {}) {
+    const items = monitor.items;
+    if (!items || !items.length) return;
+    const token = ++monitor.token;
+    monitor.index = ((index % items.length) + items.length) % items.length;
+    renderMonitor();                             // the counter moves at once
+    monitor.busy = true;
+    try {
+      const analysis = await analysisFor(items[monitor.index]);
+      await preload(analysis.images && analysis.images[state.imageMode]);
+      if (token !== monitor.token) return;
+      const stage = $('stage');
+      if (animate && state.current) await fade(stage, 0, FADE_OUT_MS);
+      if (token !== monitor.token) return;
+      state.current = analysis;
+      renderViewer();
+      await fade(stage, 1, animate ? FADE_IN_MS : 0);
+    } finally {
+      if (token === monitor.token) monitor.busy = false;
+    }
+    if (token === monitor.token) prefetchNext();
+  }
+
+  /** Loads the next slide's details and image while the current one is on screen. */
+  function prefetchNext() {
+    const items = monitor.items;
+    if (!items || items.length < 2) return;
+    const next = items[(monitor.index + 1) % items.length];
+    analysisFor(next).then((a) => preload(a.images && a.images[state.imageMode])).catch(() => {});
+  }
+
+  async function tickMonitor() {
+    if (monitor.busy || !monitor.items || monitor.items.length < 2) return;
+    restartProgress();
+    if (monitor.index < monitor.items.length - 1) { showSlide(monitor.index + 1); return; }
+
+    // A full round is done: reload the list so changes in the log show up, then start again from the newest.
+    const token = monitor.token;
+    let items = monitor.items;
+    try { items = await fetchMonitorItems(); } catch { /* keep rotating the list we have */ }
+    if (token !== monitor.token) return;         // the user moved on while the list was loading
+    monitor.items = items;
+    if (!monitor.items.length) {
+      state.current = null;
+      renderViewer();
+      setMonitorStatus('empty');
+      return;
+    }
+    showSlide(0);
+    if (monitor.items.length < 2) restartMonitorTimer();   // one image left: nothing to rotate
+  }
+
+  /** Starts or stops the interval so that it runs only while it is useful. Never creates a second one. */
+  function syncMonitorTimer() {
+    const run = state.view === 'monitor' && monitor.status === 'ready' && !monitor.paused
+      && monitor.items.length > 1 && document.visibilityState === 'visible';
+    if (run && monitor.timer === null) {
+      monitor.timer = setInterval(tickMonitor, ROTATE_MS);
+      restartProgress();
+    } else if (!run && monitor.timer !== null) {
+      clearInterval(monitor.timer);
+      monitor.timer = null;
+      stopProgress();
+    }
+    renderMonitor();
+  }
+
+  /** After a manual change the next automatic one comes a full period later. */
+  function restartMonitorTimer() {
+    if (monitor.timer !== null) { clearInterval(monitor.timer); monitor.timer = null; }
+    stopProgress();
+    syncMonitorTimer();
+  }
+
+  function restartProgress() {
+    stopProgress();
+    const bar = $('stageProgress');
+    if (reducedMotion() || typeof bar.animate !== 'function') return;
+    monitor.progress = bar.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: ROTATE_MS, easing: 'linear' });
+  }
+  function stopProgress() {
+    if (monitor.progress) { monitor.progress.cancel(); monitor.progress = null; }
+  }
+
+  function renderMonitor() {
+    const items = monitor.items || [];
+    const empty = monitor.status === 'empty' || monitor.status === 'error';
+    $('monitorEmpty').hidden = !empty;
+    if (empty) {
+      const failed = monitor.status === 'error';
+      $('monitorEmptyTitle').textContent = t(failed ? 'monitor.error.title' : 'monitor.empty.title');
+      $('monitorEmptyText').textContent = failed ? errText(monitor.error) : t('monitor.empty.text', { s: ROTATE_MS / 1000 });
+      $('monitorRetry').hidden = !failed;
+    }
+    const many = items.length > 1;
+    const rotating = monitor.timer !== null;
+    for (const id of ['monitorPrev', 'monitorNext', 'monitorToggle']) $(id).disabled = !many;
+    const toggleLabel = t(monitor.paused ? 'monitor.play' : 'monitor.pause');
+    $('monitorToggle').dataset.state = monitor.paused ? 'paused' : 'playing';
+    $('monitorToggle').setAttribute('aria-label', toggleLabel);
+    $('monitorToggle').title = toggleLabel;
+    $('monitorCount').textContent = items.length ? `${monitor.index + 1} / ${items.length}` : '';
+    $('monitorStatus').textContent = many ? t(monitor.paused ? 'monitor.paused' : 'monitor.auto', { s: ROTATE_MS / 1000 }) : '';
+    $('stageProgress').hidden = !rotating;
+    // Announce a new slide only when the user changed it; an automatic change every 5 s would be noise.
+    $('sceneBanner').setAttribute('aria-live', rotating ? 'off' : 'polite');
   }
 
   // ---------- viewer & result ----------
 
-  async function openAnalysis(uid) {
-    try {
-      state.current = (await api(`api/analysis.php?uid=${encodeURIComponent(uid)}`)).analysis;
-      state.imageMode = 'annotated';
-      renderViewer(); renderQueue();
-      go('analyze');
-      scanStage();
-    } catch (err) { toast(errText(err), 'error'); }
+  /** Shows one stored analysis on the monitor and holds it there until the user resumes the rotation. */
+  function openAnalysis(uid) {
+    monitor.focusUid = uid;
+    go('monitor');
   }
   function setActive(tag) {
     document.querySelectorAll('[data-tag].is-active').forEach((n) => n.classList.remove('is-active'));
@@ -424,11 +589,20 @@
     node.addEventListener('focus', () => setActive(tag)); node.addEventListener('blur', () => setActive(null));
   }
 
+  /** Shows the picture, or a placeholder in its place when it is missing or cannot be loaded. */
+  function showStageImage(ok) {
+    $('stageImage').hidden = !ok;
+    $('stageOverlay').hidden = !ok;              // boxes without their picture mean nothing
+    $('stagePh').hidden = ok;
+    $('downloadBtn').hidden = !ok;
+  }
+
   function renderViewer() {
     const a = state.current;
     $('viewer').hidden = !a; $('viewerActions').hidden = !a;
     $('resultBody').hidden = !a;
     if (!a) return;
+    const detections = a.detections || [];
     const c = a.counts;
     $('sceneBanner').dataset.level = a.level;
     $('sceneSignal').dataset.aspect = ASPECT[a.level];
@@ -441,17 +615,18 @@
 
     const annotated = state.imageMode === 'annotated';
     const img = $('stageImage');
-    const src = a.images[state.imageMode];
-    if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+    const src = (a.images && a.images[state.imageMode]) || '';
+    if (!src) { img.removeAttribute('src'); showStageImage(false); }
+    else if (img.getAttribute('src') !== src) { showStageImage(true); img.setAttribute('src', src); }
     img.alt = t(annotated ? 'viewer.altAnnotated' : 'viewer.altOriginal');
     $('viewAnnotated').classList.toggle('is-active', annotated); $('viewAnnotated').setAttribute('aria-pressed', String(annotated));
     $('viewOriginal').classList.toggle('is-active', !annotated); $('viewOriginal').setAttribute('aria-pressed', String(!annotated));
-    $('downloadBtn').href = `${src}&download=1`;
+    $('downloadBtn').href = src ? `${src}&download=1` : '#';
 
     const overlay = $('stageOverlay');
-    overlay.parentElement.style.setProperty('--ar', String(a.width / Math.max(1, a.height)));   // keeps a portrait image on one screen
-    overlay.setAttribute('viewBox', `0 0 ${a.width} ${a.height}`);
-    overlay.replaceChildren(...a.detections.map((d) => {
+    overlay.parentElement.style.setProperty('--ar', String((a.width || 16) / Math.max(1, a.height || 9)));   // keeps a portrait image on one screen
+    overlay.setAttribute('viewBox', `0 0 ${a.width || 1} ${a.height || 1}`);
+    overlay.replaceChildren(...detections.map((d) => {
       const [x1, y1, x2, y2] = d.bbox;
       const rect = svgEl('rect', { x: x1, y: y1, width: Math.max(1, x2 - x1), height: Math.max(1, y2 - y1), rx: 2 });
       rect.append(svgEl('title', {}, `${d.tag} · ${whoLabel(d)} · ${t(`level.${d.level}`)}`));
@@ -472,9 +647,10 @@
     );
 
     const alerts = [];
-    if (!a.detections.length) alerts.push(el('li', { class: 'alert' }, dot('clear'), el('span', { text: t('alert.none') })));
+    if (a.detailsMissing) alerts.push(el('li', { class: 'alert' }, dot('unknown'), el('span', { text: t('monitor.detailsMissing') })));
+    else if (!detections.length) alerts.push(el('li', { class: 'alert' }, dot('clear'), el('span', { text: t('alert.none') })));
     if (!a.rail_detected) alerts.push(el('li', { class: 'alert' }, dot('unknown'), el('span', { text: t('alert.noRail') })));
-    for (const d of a.detections) {
+    for (const d of detections) {
       const message = d.level === 'unknown' ? t('alert.unknown') : (d.on_track ? t('alert.onTrack') : t(`alert.${d.level}`, { d: fmtDistance(d) }));
       const li = el('li', { class: 'alert', tabindex: '0' }, dot(d.level),
         el('span', {}, el('strong', {}, `${whoLabel(d)} `, el('span', { class: 'num', text: d.tag })), ` — ${message}`));
@@ -483,7 +659,7 @@
     }
     $('alerts').replaceChildren(...alerts);
 
-    $('detTable').tBodies[0].replaceChildren(...a.detections.map((d) => {
+    $('detTable').tBodies[0].replaceChildren(...detections.map((d) => {
       const fill = el('span');
       if (d.score !== null) fill.style.width = `${d.score}%`;
       const meter = d.score === null ? el('span', { text: '—' })
@@ -493,8 +669,8 @@
       bindActive(tr, d.tag);
       return tr;
     }));
-    $('detTable').parentElement.hidden = !a.detections.length;
-    $('detEmpty').hidden = Boolean(a.detections.length);
+    $('detTable').parentElement.hidden = !detections.length;
+    $('detEmpty').hidden = Boolean(detections.length) || Boolean(a.detailsMissing);
   }
 
   // ---------- detection log ----------
@@ -558,14 +734,14 @@
     askConfirm(t('confirm.deleteTitle'), t('confirm.deleteText'), t('confirm.deleteYes'), async () => {
       await api('api/delete.php', { method: 'POST', json: { uid } });
       if (state.current && state.current.uid === uid) state.current = null;
-      state.queue = state.queue.filter((q) => q.uid !== uid);
+      monitor.details.delete(uid);               // the monitor reloads its list the next time it opens
       toast(t('toast.deleted'));
     });
   }
   function confirmClear() {
     askConfirm(t('confirm.clearTitle'), t('confirm.clearText', { n: fmtNum(state.log ? state.log.total : 0) }), t('confirm.clearYes'), async () => {
       await api('api/delete.php', { method: 'POST', json: { all: true } });
-      state.current = null; state.queue = state.queue.filter((q) => q.state !== 'done'); setFilter('');
+      state.current = null; monitor.details.clear(); setFilter('');
       toast(t('toast.cleared'));
     });
   }
@@ -575,7 +751,7 @@
     $('confirmDialog').close();
     if (!action) return;
     try { await action(); } catch (err) { toast(errText(err), 'error'); }
-    renderViewer(); renderQueue();
+    renderViewer();
     await Promise.all([loadStats(), loadRecent(), loadLog(), state.view === 'users' ? loadUsers() : null]);
   }
 
@@ -761,25 +937,18 @@
     $('heroOpen').addEventListener('click', openLatest);
     $('heroDetails').addEventListener('click', openLatest);
     window.addEventListener('hashchange', () => setView(window.location.hash.slice(1)));
-    // On the analysis page the button opens the file picker; elsewhere it goes to that page.
-    $('goAnalyze').addEventListener('click', () => { if (state.view === 'analyze') $('fileInput').click(); else go('analyze'); });
     document.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => go(b.dataset.goto)));
 
-    const input = $('fileInput');
-    const pick = () => input.click();
-    const dz = $('dropzone');
-    dz.addEventListener('click', pick);
-    dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
-    $('newUploadBtn').addEventListener('click', pick);
-    input.addEventListener('change', () => { addFiles(input.files); input.value = ''; });
-    const zone = $('view-analyze');
-    let depth = 0;
-    zone.addEventListener('dragenter', (e) => { e.preventDefault(); depth += 1; dz.classList.add('is-over'); });
-    zone.addEventListener('dragover', (e) => e.preventDefault());
-    zone.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) dz.classList.remove('is-over'); });
-    zone.addEventListener('drop', (e) => { e.preventDefault(); depth = 0; dz.classList.remove('is-over'); addFiles(e.dataTransfer && e.dataTransfer.files); });
-    window.addEventListener('dragover', (e) => e.preventDefault());   // a stray drop must not navigate away
-    window.addEventListener('drop', (e) => e.preventDefault());
+    $('monitorPrev').addEventListener('click', () => { showSlide(monitor.index - 1); restartMonitorTimer(); });
+    $('monitorNext').addEventListener('click', () => { showSlide(monitor.index + 1); restartMonitorTimer(); });
+    $('monitorToggle').addEventListener('click', () => { monitor.paused = !monitor.paused; restartMonitorTimer(); });
+    $('monitorRetry').addEventListener('click', () => startMonitor());
+    $('stageImage').addEventListener('load', () => showStageImage(true));
+    $('stageImage').addEventListener('error', () => { if ($('stageImage').getAttribute('src')) showStageImage(false); });
+    // A hidden tab rotates nothing; the page going away (or into the back/forward cache) stops everything.
+    document.addEventListener('visibilitychange', syncMonitorTimer);
+    window.addEventListener('pagehide', stopMonitor);
+    window.addEventListener('pageshow', (e) => { if (e.persisted && state.view === 'monitor') startMonitor(); });
 
     $('viewAnnotated').addEventListener('click', () => { state.imageMode = 'annotated'; renderViewer(); });
     $('viewOriginal').addEventListener('click', () => { state.imageMode = 'original'; renderViewer(); });
@@ -814,15 +983,6 @@
 
     let resizeTimer = null;
     new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderChart, 120); }).observe($('chart').parentElement);
-  }
-
-  // ---------- effects ----------
-
-  function scanStage() {
-    const stage = document.querySelector('.stage');
-    stage.classList.remove('is-scanned');
-    void stage.offsetWidth;            // restart the sweep
-    stage.classList.add('is-scanned');
   }
 
   // ---------- start ----------

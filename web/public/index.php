@@ -7,7 +7,7 @@ header('Cache-Control: no-store');
 $user = require_page_user();
 $csrf = csrf_token();
 session_write_close();
-$v = '5.0.0';
+$v = '5.1.0';
 $boot = json_encode([
     'id' => $user['id'], 'username' => $user['username'], 'name' => $user['full_name'],
     'role' => $user['role'], 'permissions' => $user['permissions'],
@@ -34,11 +34,12 @@ $can = static fn (string $p): bool => in_array($p, $user['permissions'], true);
 <svg class="sprite" aria-hidden="true" focusable="false">
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></symbol>
   <symbol id="i-nav-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
-  <symbol id="i-nav-analyze" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></symbol>
+  <symbol id="i-nav-monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
   <symbol id="i-nav-log" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
   <symbol id="i-nav-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
   <symbol id="i-nav-settings" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
-  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -67,7 +68,7 @@ $can = static fn (string $p): bool => in_array($p, $user['permissions'], true);
 
     <nav class="nav" id="lineNav" data-i18n-aria="nav.label" aria-label="الصفحات">
       <a class="stop" href="#overview" data-view="overview"><svg class="icon" aria-hidden="true"><use href="#i-nav-overview"/></svg><span data-i18n="nav.overview">لوحة المتابعة</span></a>
-      <a class="stop" href="#analyze" data-view="analyze"><svg class="icon" aria-hidden="true"><use href="#i-nav-analyze"/></svg><span data-i18n="nav.analyze">تحليل الصور</span></a>
+      <a class="stop" href="#monitor" data-view="monitor"><svg class="icon" aria-hidden="true"><use href="#i-nav-monitor"/></svg><span data-i18n="nav.monitor">شاشة المراقبة</span></a>
       <a class="stop" href="#log" data-view="log"><svg class="icon" aria-hidden="true"><use href="#i-nav-log"/></svg><span data-i18n="nav.log">سجل الكشف</span></a>
 <?php if ($can('users')): ?>
       <a class="stop" href="#users" data-view="users"><svg class="icon" aria-hidden="true"><use href="#i-nav-users"/></svg><span data-i18n="nav.users">المستخدمون</span></a>
@@ -103,9 +104,6 @@ $can = static fn (string $p): bool => in_array($p, $user['permissions'], true);
       <p class="band-kicker" id="clock"></p>
       <h1 id="viewTitle"></h1>
     </div>
-    <div class="band-actions">
-      <button class="btn btn-light btn-lg" id="goAnalyze" type="button"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span data-i18n="top.analyze">تحليل صورة</span></button>
-    </div>
   </div>
 </section>
 
@@ -132,7 +130,6 @@ $can = static fn (string $p): bool => in_array($p, $user['permissions'], true);
         <dl class="latest-facts" id="heroFacts"></dl>
         <div class="latest-actions">
           <button class="btn btn-primary" id="heroDetails" type="button" hidden data-i18n="hero.details">عرض التفاصيل</button>
-          <button class="btn btn-ghost" type="button" data-goto="analyze"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span data-i18n="top.analyze">تحليل صورة</span></button>
         </div>
       </div>
     </article>
@@ -167,21 +164,17 @@ $can = static fn (string $p): bool => in_array($p, $user['permissions'], true);
     </div>
   </section>
 
-  <!-- ===== Analyse ===== -->
-  <section class="view" id="view-analyze" hidden>
-    <input type="file" id="fileInput" class="sr-only" accept="image/jpeg,image/png,image/webp,image/bmp" multiple tabindex="-1" aria-hidden="true">
-
-    <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-describedby="dropHint">
-      <span class="dropzone-icon" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg></span>
-      <p class="dropzone-title" data-i18n="drop.title">اسحب صور السكة إلى هنا أو اضغط للاختيار</p>
-      <p class="dropzone-hint" id="dropHint" data-i18n="drop.hint">JPEG أو PNG أو WebP أو BMP — حتى 40 ميغابايت للصورة، ويمكن اختيار عدة صور</p>
-      <span class="btn btn-primary" aria-hidden="true"><svg class="icon"><use href="#i-upload"/></svg><span data-i18n="drop.button">اختيار الصور</span></span>
+  <!-- ===== Monitor: the stored analyses, shown one after another ===== -->
+  <section class="view" id="view-monitor" hidden>
+    <div id="monitorEmpty" class="panel monitor-empty" hidden>
+      <span class="monitor-empty-icon" aria-hidden="true"><svg class="icon"><use href="#i-image"/></svg></span>
+      <p class="monitor-empty-title" id="monitorEmptyTitle"></p>
+      <p class="monitor-empty-text" id="monitorEmptyText"></p>
+      <button class="btn btn-ghost" id="monitorRetry" type="button" hidden data-i18n="monitor.retry">إعادة المحاولة</button>
     </div>
 
-    <ul id="queue" class="queue" aria-live="polite" hidden></ul>
-
     <div id="viewer" class="viewer" hidden>
-      <div id="sceneBanner" class="banner" role="alert">
+      <div id="sceneBanner" class="banner" aria-live="off">
         <span class="signal" id="sceneSignal" aria-hidden="true"></span>
         <div class="banner-main">
           <p class="banner-title" id="sceneBannerTitle"></p>
@@ -194,14 +187,28 @@ $can = static fn (string $p): bool => in_array($p, $user['permissions'], true);
             <button type="button" class="seg" id="viewOriginal" aria-pressed="false" data-i18n="viewer.original">الأصلية</button>
           </div>
           <a class="btn btn-ghost" id="downloadBtn" href="#" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span data-i18n="viewer.download">تنزيل</span></a>
-          <button class="btn btn-primary" id="newUploadBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="viewer.new">صور جديدة</span></button>
         </div>
       </div>
 
       <div class="panel stage-panel">
-        <div class="stage" dir="ltr">
+        <div class="stage" id="stage" dir="ltr">
           <img id="stageImage" alt="">
           <svg id="stageOverlay" class="stage-overlay" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div class="stage-ph" id="stagePh" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>
+            <span data-i18n="monitor.missing">الصورة غير متاحة</span>
+          </div>
+          <span class="stage-progress" id="stageProgress" aria-hidden="true" hidden></span>
+        </div>
+        <div class="monitor-bar" role="group" data-i18n-aria="monitor.controls" aria-label="التحكم في عرض الصور">
+          <button class="icon-btn" id="monitorPrev" type="button" data-i18n-aria="monitor.prev" aria-label="الصورة السابقة"><svg class="icon icon-flip" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          <button class="icon-btn" id="monitorToggle" type="button" data-state="playing" aria-label="إيقاف التبديل التلقائي">
+            <svg class="icon i-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+            <svg class="icon i-play" aria-hidden="true"><use href="#i-play"/></svg>
+          </button>
+          <button class="icon-btn" id="monitorNext" type="button" data-i18n-aria="monitor.next" aria-label="الصورة التالية"><svg class="icon icon-dir" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+          <span class="monitor-count num" id="monitorCount"></span>
+          <span class="monitor-status" id="monitorStatus"></span>
         </div>
         <ul class="legend" data-i18n-aria="legend.title" aria-label="مفتاح الصورة">
           <li><span class="swatch swatch-track" aria-hidden="true"></span><span data-i18n="legend.track">السكة والمنطقة الحرجة</span></li>

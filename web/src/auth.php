@@ -3,15 +3,15 @@
  * SRIPS - accounts, sessions and permissions.
  *
  * Two roles with fixed permissions:
- *   supervisor: everything (analysis, full log, export, delete, settings, user management)
- *   employee:   analyse images and view the detection log
+ *   supervisor: everything (monitor, log, delete, settings, user management)
+ *   employee:   the monitor and the detection log, read-only
  */
 declare(strict_types=1);
 
 const ROLES = ['supervisor', 'employee'];
 const PERMISSIONS = [
-    'supervisor' => ['analyze', 'log.view', 'log.delete', 'settings', 'users'],
-    'employee'   => ['analyze', 'log.view'],
+    'supervisor' => ['log.view', 'log.delete', 'settings', 'users'],
+    'employee'   => ['log.view'],
 ];
 const PASSWORD_MIN_LENGTH = 8;
 const LOGIN_MAX_FAILURES = 5;        // per username ...

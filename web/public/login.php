@@ -11,7 +11,7 @@ if (current_user() !== null) {
 }
 $csrf = csrf_token();
 session_write_close();
-$v = '5.0.0';
+$v = '5.1.0';
 ?>
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
